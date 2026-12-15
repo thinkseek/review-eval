@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { cleanupOwnedHerdrSessions, detectLocalEnvironment, resolveInnerAgent } from "./backends.js";
+import { cleanupOwnedHerdrSessions, detectLocalEnvironment, listAutoFallbackAgents, resolveInnerAgent } from "./backends.js";
 import { findBugCandidates, findControlsFor, traceFixRef } from "./finder.js";
 import { commitsCoveredByCases, detectDefaultBranch, GitError, loadMainlineIndex, resolveRef } from "./git.js";
 import { runEvaluation } from "./runner.js";
@@ -358,8 +358,13 @@ async function cmdRun(paths, opts) {
     return fail("--max-cost must be a positive dollar amount.");
   }
 
-  const resolvedReviewerAgent = resolveInnerAgent(config.reviewer);
-  const resolvedJudgeAgent = resolveInnerAgent(config.judge);
+  let resolvedReviewerAgent = resolveInnerAgent(config.reviewer);
+  let resolvedJudgeAgent = resolveInnerAgent(config.judge);
+  const judgeFollowsAuto = config.judge.backend === "herdr" && config.judge.agent === "auto";
+  const autoFallbackCandidates =
+    config.reviewer.backend === "herdr" && config.reviewer.agent === "auto"
+      ? listAutoFallbackAgents()
+      : [resolvedReviewerAgent];
 
   let rules;
   try {
@@ -482,42 +487,74 @@ async function cmdRun(paths, opts) {
   let failedCount = 0;
   let saveChain = Promise.resolve();
   try {
-    const evalOutcome = await runEvaluation(
-      {
-        repoDir: paths.repoDir,
-        evalDir: paths.evalDir,
-        cases: pendingCases,
-        config,
-        rules,
-        customPrompt,
-        tmpRoot,
-        resultDir,
-        costLimitUsd,
-        signal: runController.signal,
-        judgeSignal: judgeController.signal,
-      },
-      {
-        onProgress: ({ status, finished, total, cases }) => {
-          if (status === "failed") failedCount++;
-          const snapshot = buildRunRecord({
-            ...meta,
-            partial: true,
-            stopped: "The run is still under way, or ended before finishing.",
-            cases: mergeCases(cases),
-          });
-          if (cases.some((c) => c.reviews.some((r) => r.status === "done"))) {
-            saveChain = saveChain.then(() => saveRunResult(paths.evalDir, snapshot).catch(() => {}));
-          }
-          if (status !== "cut_off") {
-            const elapsedMs = Date.now() - now.getTime();
-            const etaMin = finished >= 2 ? Math.round((elapsedMs * (total - finished)) / finished / 60_000) : 0;
-            process.stderr.write(
-              `Reviews ended: ${finished} of ${total}${failedCount > 0 ? ` (${failedCount} failed)` : ""}${etaMin > 0 ? `. About ${etaMin} min left` : ""}\n`,
-            );
-          }
+    let evalOutcome;
+    let triedIdx = 0;
+    while (true) {
+      evalOutcome = await runEvaluation(
+        {
+          repoDir: paths.repoDir,
+          evalDir: paths.evalDir,
+          cases: pendingCases,
+          config,
+          rules,
+          customPrompt,
+          tmpRoot,
+          resultDir,
+          costLimitUsd,
+          signal: runController.signal,
+          judgeSignal: judgeController.signal,
         },
-      },
-    );
+        {
+          onProgress: ({ status, finished, total, cases }) => {
+            if (status === "failed") failedCount++;
+            const snapshot = buildRunRecord({
+              ...meta,
+              partial: true,
+              stopped: "The run is still under way, or ended before finishing.",
+              cases: mergeCases(cases),
+            });
+            if (cases.some((c) => c.reviews.some((r) => r.status === "done"))) {
+              saveChain = saveChain.then(() => saveRunResult(paths.evalDir, snapshot).catch(() => {}));
+            }
+            if (status !== "cut_off") {
+              const elapsedMs = Date.now() - now.getTime();
+              const etaMin = finished >= 2 ? Math.round((elapsedMs * (total - finished)) / finished / 60_000) : 0;
+              process.stderr.write(
+                `Reviews ended: ${finished} of ${total}${failedCount > 0 ? ` (${failedCount} failed)` : ""}${etaMin > 0 ? `. About ${etaMin} min left` : ""}\n`,
+              );
+            }
+          },
+        },
+      );
+
+      // If agent=auto hit an auth/ban/quota stop BEFORE any review succeeded, fall back cleanly to the next local subscription
+      const anyDoneThisAttempt = evalOutcome.cases.some((c) => c.reviews.some((r) => r.status === "done"));
+      if (
+        !anyDoneThisAttempt &&
+        evalOutcome.stopped !== null &&
+        !runController.signal.aborted &&
+        triedIdx + 1 < autoFallbackCandidates.length
+      ) {
+        triedIdx++;
+        const nextAgent = autoFallbackCandidates[triedIdx];
+        process.stderr.write(
+          `Subscription "${resolvedReviewerAgent}" unavailable (${evalOutcome.stopped}). Auto-switching entire run to "${nextAgent}"...\n`,
+        );
+        resolvedReviewerAgent = nextAgent;
+        config.reviewer.agent = nextAgent;
+        meta.reviewer.agent = nextAgent;
+        meta.reviewer.model = config.reviewer.model ?? `${nextAgent}-default`;
+        if (judgeFollowsAuto) {
+          resolvedJudgeAgent = nextAgent;
+          config.judge.agent = nextAgent;
+          meta.judge.agent = nextAgent;
+          meta.judge.model = config.judge.model ?? `${nextAgent}-default`;
+        }
+        failedCount = 0;
+        continue;
+      }
+      break;
+    }
 
     await saveChain;
     const finalRecord = buildRunRecord({

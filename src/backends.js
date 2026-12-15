@@ -19,7 +19,7 @@ export class BackendError extends Error {
 }
 
 const STOP_RUN_PATTERNS = [
-  /not logged in|failed to authenticate|invalid api key|invalid_api_key|authentication_failed|unauthorized|account_on_hold|usage limit reached|credit balance is too low|insufficient_quota/i,
+  /not logged in|failed to authenticate|invalid api key|invalid_api_key|authentication_failed|unauthorized|forbidden|403|account_on_hold|suspended|banned|disabled|usage limit reached|credit balance is too low|insufficient_quota/i,
 ];
 const RATE_LIMIT_PATTERNS = [/429|rate[_ ]limit|overloaded|503|502|529|temporarily unavailable/i];
 
@@ -45,6 +45,23 @@ function whichBinary(name) {
   return null;
 }
 
+function probeClaudeAuth(claudeBin) {
+  if (!claudeBin) return { available: false, detail: "not installed" };
+  if (process.env.ANTHROPIC_API_KEY) return { available: true, detail: "ANTHROPIC_API_KEY" };
+  const res = spawnSync(claudeBin, ["auth", "status"], { encoding: "utf8", timeout: 4000 });
+  if (res.status === 0) {
+    try {
+      const parsed = JSON.parse(res.stdout);
+      if (parsed?.loggedIn) {
+        return { available: true, detail: `Claude Code subscription (${parsed.authMethod ?? "loggedIn"})` };
+      }
+    } catch {
+      // ignore parse failure
+    }
+  }
+  return { available: false, detail: "not logged in (run claude /login or set ANTHROPIC_API_KEY)" };
+}
+
 export function detectLocalEnvironment() {
   const home = os.homedir();
   const herdrBin = whichBinary("herdr");
@@ -54,13 +71,15 @@ export function detectLocalEnvironment() {
   const geminiBin = whichBinary("gemini");
   const claudeBin = whichBinary("claude");
 
-  const hasCodexAuth = Boolean(codexBin) && (existsSync(path.join(home, ".codex", "auth.json")) || Boolean(process.env.OPENAI_API_KEY));
+  const hasCodexAuth =
+    Boolean(codexBin) && (existsSync(path.join(home, ".codex", "auth.json")) || Boolean(process.env.OPENAI_API_KEY));
+  const hasAgy = Boolean(agyBin);
   const hasHermesAuth =
     Boolean(hermesBin) &&
     (existsSync(path.join(home, ".hermes", "auth.json")) ||
       existsSync(path.join(home, ".hermes", ".env")) ||
       existsSync(path.join(home, ".hermes", "config.yaml")));
-  const hasAgy = Boolean(agyBin);
+  const claudeAuth = probeClaudeAuth(claudeBin);
   const hasGeminiAuth =
     Boolean(geminiBin) &&
     (existsSync(path.join(home, ".gemini", "oauth_creds.json")) ||
@@ -69,15 +88,14 @@ export function detectLocalEnvironment() {
   const hasOpenAiKey = Boolean(
     process.env.OPENAI_API_KEY || process.env.OPENROUTER_API_KEY || process.env.DEEPSEEK_API_KEY,
   );
-  const hasClaudeKey = Boolean(claudeBin) && Boolean(process.env.ANTHROPIC_API_KEY);
 
   const candidates = [
-    { name: "codex", available: hasCodexAuth, binary: codexBin, source: "~/.codex/auth.json or OPENAI_API_KEY" },
-    { name: "hermes", available: hasHermesAuth, binary: hermesBin, source: "~/.hermes/{auth.json,.env,config.yaml}" },
-    { name: "agy", available: hasAgy, binary: agyBin, source: "local Antigravity CLI subscription" },
-    { name: "gemini", available: hasGeminiAuth, binary: geminiBin, source: "~/.gemini/oauth_creds.json or GEMINI_API_KEY" },
+    { name: "codex", available: hasCodexAuth, binary: codexBin, source: "Codex subscription (~/.codex/auth.json) or OPENAI_API_KEY" },
+    { name: "agy", available: hasAgy, binary: agyBin, source: "Antigravity (AgY) local CLI subscription" },
+    { name: "hermes", available: hasHermesAuth, binary: hermesBin, source: "Hermes OAuth/API pool (~/.hermes/{auth.json,.env})" },
+    { name: "claude", available: claudeAuth.available, binary: claudeBin, source: claudeAuth.detail },
+    { name: "gemini", available: hasGeminiAuth, binary: geminiBin, source: "Gemini CLI subscription (~/.gemini/oauth_creds.json) or GEMINI_API_KEY" },
     { name: "openai", available: hasOpenAiKey, binary: "HTTP API", source: "OPENAI_API_KEY / OPENROUTER_API_KEY / DEEPSEEK_API_KEY" },
-    { name: "claude", available: hasClaudeKey, binary: claudeBin, source: "ANTHROPIC_API_KEY" },
   ];
 
   const preferredAgent = candidates.find((c) => c.available)?.name ?? null;
@@ -86,6 +104,12 @@ export function detectLocalEnvironment() {
     candidates,
     preferredAgent,
   };
+}
+
+export function listAutoFallbackAgents() {
+  return detectLocalEnvironment()
+    .candidates.filter((c) => c.available)
+    .map((c) => c.name);
 }
 
 export function resolveInnerAgent(cfg) {
@@ -229,7 +253,7 @@ function buildCliCommand({ agent, cfg, role, cwd, promptFile, schemaFile, outFil
     }
     case "agy": {
       const args = [
-        "agy", "-p",
+        "agy",
         "--mode", "plan",
         "--sandbox",
         "--output-format", "json",
@@ -238,7 +262,8 @@ function buildCliCommand({ agent, cfg, role, cwd, promptFile, schemaFile, outFil
       if (model) args.push("--model", model);
       if (effort) args.push("--effort", effort);
       return {
-        shellCmd: `${args.map(shellQuote).join(" ")} < ${shellQuote(promptFile)} > ${shellQuote(outFile)}`,
+        // agy requires prompt as the value of -p (does not read empty -p from stdin)
+        shellCmd: `${args.map(shellQuote).join(" ")} -p "$(cat ${shellQuote(promptFile)})" > ${shellQuote(outFile)}`,
         readsOutFile: true,
         modelHint: model ?? "agy-default",
       };
@@ -262,7 +287,7 @@ function buildCliCommand({ agent, cfg, role, cwd, promptFile, schemaFile, outFil
       if (model) args.push("--model", model);
       if (effort) args.push("--effort", effort);
       return {
-        shellCmd: `${args.map(shellQuote).join(" ")} < ${shellQuote(promptFile)} > ${shellQuote(outFile)}`,
+        shellCmd: `${args.map(shellQuote).join(" ")} --json-schema "$(cat ${shellQuote(schemaFile)})" < ${shellQuote(promptFile)} > ${shellQuote(outFile)}`,
         readsOutFile: true,
         modelHint: model ?? "claude-default",
       };

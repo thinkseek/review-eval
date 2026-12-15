@@ -12,7 +12,7 @@
    - 自动将当前工作区未提交的根 `REVIEW.md`（含 `@include` 文件）合成提交注入到沙箱的 `origin/main`，同时剥离 `.claude`/`.codex`/`.herdr` 钩子配置与越界软链。
 3. **`herdr` 默认执行引擎 + 本地订阅/API Key 自动复用 (`backends.js`)**
    - 默认在独立隔离会话 `herdr --session review-eval` 中为每条评审创建带标签的 workspace/pane，可用 `herdr session attach review-eval` 实时旁观并发评审，跑完自动清理且绝不干扰现有 Herdr 会话。
-   - `agent: auto` 按优先级自动探测本机已有凭据：`codex` → `hermes` → `agy` → `gemini` → `openai`（`OPENAI_API_KEY` / `OPENROUTER_API_KEY` / `DEEPSEEK_API_KEY`）→ `claude`（`ANTHROPIC_API_KEY`），也可在 `config.yaml` 中指定任意后端或自定义 `cmd`。
+   - `agent: auto` 自动探测并复用本机已登录订阅与 API Key（按序：`codex` 订阅 → `agy` Antigravity 订阅 → `hermes` OAuth/API 池 → `claude` Claude Code 订阅/`ANTHROPIC_API_KEY` → `gemini` 订阅 → `openai` 兼容 API Key），且在 `agent: auto` 模式下若首个订阅在启动阶段遇到鉴权/封禁/配额耗尽（0 条评审完成前），会自动把整场 Run 切换到下一个健康订阅（单场 Run 内严格锁定同一订阅，保证得分可比性）。也可通过 `--agent codex|agy|hermes|claude|gemini|openai` 或 `config.yaml` 手动指定。
 4. **严格双模式 LLM Judge & 统计显著性引擎 (`scoring.js`)**
    - Bug PR 判分要求**指出缺陷且命中根因**；Healthy PR 自动复用人类 `label` 标注（`real` / `not_worth_raising`）。
    - 多数投票（`> reps/2`）+ **95% Wilson Score 置信区间** + **≥20 Bug PR 自动 1/3 永久留出盲测集（`split: test`）** + 经验组内方差检验（**`more than chance`** vs **`within chance`**）。

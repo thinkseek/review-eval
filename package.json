@@ -1,0 +1,18 @@
+{
+  "name": "review-eval",
+  "version": "0.1.0",
+  "description": "Model-agnostic code review evaluation builder & runner: turn past bug-introducing PRs into hermetic, statistically rigorous evals for REVIEW.md tuning.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "bin": {
+    "review-eval": "./bin/review-eval.js"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "yaml": "^2.9.1"
+  }
+}

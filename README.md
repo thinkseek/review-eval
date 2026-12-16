@@ -1,6 +1,20 @@
 # review-eval
 
-独立、模型无关的代码审查评测引擎与 Skill，完整复刻 Claude Code `/eval-builder` + `code-review eval` 的底层架构，并以 **`herdr` 作为默认执行引擎**，自动复用本机已登录的 CLI 订阅（`codex` / `hermes` / `agy` / `gemini`）与 API Key，零厂商锁死。
+> Model-agnostic, hermetic code review evaluation builder & runner — turn past bug-introducing PRs into statistically rigorous evals for `REVIEW.md` tuning.
+
+独立、模型无关的代码审查评测引擎与配套 Skill，围绕「历史 Bug PR 反查 → 防穿越时空胶囊沙箱 → 多轮并发评审 & 严格根因 Judge → 留出盲测集 + 方差显著性检验」构建完整闭环。默认以 **`herdr`** 作为隔离并发运行层，自动复用本机已登录的 CLI 订阅（`Codex` / `AgY` / `Hermes` / `Claude Code` / `Gemini CLI`）与 API Key，零厂商锁死（也支持脱离 `herdr` 直接以 `--backend codex|agy|claude|hermes|openai|cmd` 运行）。
+
+## 安装
+
+需要 `Node.js >= 22` 与 `git`（可选安装 [herdr](https://herdr.dev) 以获得隔离并发面板与实时旁观能力）：
+
+```bash
+git clone https://github.com/thinkseek/review-eval.git
+cd review-eval
+npm install
+npm link
+review-eval doctor
+```
 
 ## 核心能力
 
